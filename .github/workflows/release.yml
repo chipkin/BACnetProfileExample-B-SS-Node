@@ -34,6 +34,9 @@ jobs:
         with:
           submodules: recursive
           token: ${{ secrets.CAS_STACK_PAT || github.token }}
+          # Don't leave the token in .git/config: the job then builds and runs
+          # the pull request's code, which could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -84,6 +87,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # Source only. The CAS BACnet Stack binary (the addon `.node`, or any
       # `.dll` / `.so`) is never a release asset: users build it from the
       # submodule with `npm install`. Do not add `files:` here.

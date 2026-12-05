@@ -54,6 +54,8 @@ and this project adheres to
 - **TODO.md** no longer has a section about an internal test tool, and names a
   stack issue without a link the reader cannot open. AGENTS.md no longer names
   an old version and branch of the C++ edition.
+- CI: the checkout no longer leaves the access token in `.git/config`
+  (`persist-credentials: false`).
 
 ### Fixed
 
