@@ -9,7 +9,7 @@ Guidance for AI coding agents working in this repository. See
 A **tutorial** Node.js/TypeScript example that implements the BACnet
 **B-SS** (Smart Sensor) profile using the CAS BACnet Stack's npm package: a
 complete minimal, **read-only** BACnet/IP device (DS-RP-B, DM-DDB-B,
-DM-DOB-B) whose readings follow a sensor **simulation** and which reports a
+DM-DOB-B, plus DM-DCC-B as a marked extra) whose readings follow a sensor **simulation** and which reports a
 broken sensor as a fault. Part of the BACnet profile example series - it is a
 faithful translation of BACnetProfileExample-B-SS-CPP: same objects, names,
 sensor simulation, test-only hooks, section layout and `BACnetStack_*`
@@ -21,10 +21,10 @@ copy-paste. Favour clarity over cleverness.
 
 This repository is self-contained:
 
-- `main.ts` - the whole application, four numbered sections like the C++
+- `main.ts` - the whole application, five numbered sections like the C++
   `main.cpp` (§1 configuration, §2 the sensor simulation, §3 get callbacks,
-  §4 main). A B-SS registers no `Set*` callback and no
-  `DeviceCommunicationControl` handler.
+  §4 DeviceCommunicationControl, §5 main). A B-SS registers no `Set*`
+  callback; the `DeviceCommunicationControl` handler (§4) is the one extra.
 - `tests/` - the Wire Tests, copied from B-SS-CPP; `tests/launch.py` is the
   only addition (`--exe` takes a command line, default `node dist/main.js`).
 - `wiretest/` - the series' shared Python Wiretest Harness, vendored
@@ -80,7 +80,7 @@ build it with the command above.
 ## Run
 
 ```bash
-npm start [-- --port 47821 --deviceID N --deviceName "<name>"]   # run (node dist/main.js)
+npm start [-- --port 47821 --deviceID N --deviceName "<name>" --dcc-password <string>]   # run (node dist/main.js)
 npm run typecheck                          # tsc --noEmit
 ```
 
@@ -93,6 +93,9 @@ simulated Analog Input 1 reading. With stdin a pipe, writing `q` quits.
   389.
 - Implement **only** the services and objects the B-SS profile requires -
   but expose **every required property** of each object.
+  The one exception is DM-DCC-B (DeviceCommunicationControl, `main.ts`
+  section 4), an extra every example in the series carries; README and PICS
+  mark it "not required by B-SS".
 - The sensor readings come from the **simulation** in `main.ts` section 2
   (`SensorSimulationTick()`); it is not BACnet code, and the README says so.
   Its broken-wire hook is test-only
@@ -130,7 +133,7 @@ simulated Analog Input 1 reading. With stdin a pipe, writing `q` quits.
 ## How to verify a change
 
 The Wire Tests in `tests/` automate this (README "Wire Tests"): discovery, the
-readings following the simulation, and the failure modes -
+readings following the simulation, the failure modes, and DeviceCommunicationControl -
 `npm run build && python tests/run_wire_tests.py --port <free port>`. Run them
 after any change; they end with `ALL WIRE TESTS PASSED`. A new check must fail
 with its feature removed (tests/README.md has the mutation table). Beyond them:

@@ -19,12 +19,17 @@
 // automatically by the stack) and announces itself with an unsolicited I-Am on
 // start-up.
 //
+// ONE EXTRA, NOT REQUIRED BY B-SS. The example also executes
+// DeviceCommunicationControl (DM-DCC-B, section 4): a management station can
+// tell it to stop and resume initiating messages. A B-SS does not have to; drop
+// section 4 and the lines in main() that name it if yours does not.
+//
 // This is the Node.js edition of BACnetProfileExample-B-SS-CPP: same objects,
 // same names, same section layout and function names. It calls the CAS BACnet
 // Stack through the stack's npm package, @chipkin/cas-bacnet-stack, a native
 // Node addon. Each callback's out-parameters arrive as Buffers you write into
 // (value.writeFloatLE(...)), and BACnetStack_Tick() runs from the event loop
-// (section 4, "Run the stack").
+// (section 5, "Run the stack").
 //
 // THE SENSOR SIMULATION. This example has no real sensor, so section 2 below
 // simulates one: the temperature ramps up and down, the binary input toggles and
@@ -38,8 +43,8 @@
 //
 // A B-SS does NOT require WriteProperty, COV, alarms/events, scheduling, or
 // trending - so this example deliberately does NOT enable any of those. That is
-// the whole point of a profile example: implement exactly what the profile
-// asks for, nothing more. There are no Set* callbacks in this file: a B-SS is
+// the whole point of a profile example: implement what the profile asks for,
+// and mark the one extra (above) as an extra. There are no Set* callbacks in this file: a B-SS is
 // read-only end to end.
 //
 // The device exposes three read-only sensor objects plus the Network Port
@@ -63,7 +68,7 @@
 //
 // Interactive keys (handled by the shared helper): h = help, q = quit,
 // up/down = nudge the simulated Analog Input 1 reading by +/-1.1. Command line:
-// --port <n>, --deviceID <n>, --deviceName <text>.
+// --port <n>, --deviceID <n>, --deviceName <text>, --dcc-password <string>.
 //
 // All the UDP/stack plumbing lives in common/CASExampleHelper so this file can
 // stay focused on the BACnet logic.
@@ -80,6 +85,7 @@ import {
     BACnetStack_GetAPIMinorVersion,
     BACnetStack_GetAPIPatchVersion,
     BACnetStack_GetAPIBuildVersion,
+    BACnetStack_RegisterCallbackDeviceCommunicationControl,
     BACnetStack_RegisterCallbackGetPropertyBool,
     BACnetStack_RegisterCallbackGetPropertyCharacterString,
     BACnetStack_RegisterCallbackGetPropertyEnumerated,
@@ -93,8 +99,13 @@ import {
 import {
     BACNET_IP_MODE_NORMAL,
     CHARACTER_STRING_ENCODING_UTF8,
+    DCC_DISABLE,
+    DCC_DISABLE_INITIATION,
+    DCC_ENABLE,
     ENGINEERING_UNITS_DEGREES_CELSIUS,
     ERROR_CODE_INVALID_ARRAY_INDEX,
+    ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
+    ERROR_CODE_PASSWORD_FAILURE,
     NETWORK_NUMBER_QUALITY_UNKNOWN,
     NETWORK_PORT_NETWORK_TYPE_IPV4,
     NETWORK_PORT_PROTOCOL_LEVEL_BACNET_APPLICATION,
@@ -124,6 +135,7 @@ import {
     PROPERTY_IDENTIFIER_UNITS,
     PROPERTY_IDENTIFIER_VENDOR_IDENTIFIER,
     PROPERTY_IDENTIFIER_VENDOR_NAME,
+    SERVICE_DEVICE_COMMUNICATION_CONTROL,
     SERVICE_I_AM,
     SERVICE_I_HAVE,
     SERVICE_READ_PROPERTY,
@@ -135,6 +147,7 @@ import {
     GetLocalIPv4,
     HandleHelpAndVersionArgs,
     KeyCommand,
+    ParseDccPasswordArg,
     ParseDeviceIdArg,
     ParseDeviceNameArg,
     ParsePortArg,
@@ -196,6 +209,15 @@ const DEVICE_DESCRIPTION =
 const VENDOR_NAME = "Chipkin Automation Systems";
 const MODEL_NAME = "CAS BACnet Stack Example - B-SS";
 let g_firmwareRevision = "";
+
+// DeviceCommunicationControl password (section 4). A management station may
+// include a password with a DeviceCommunicationControl request; the device
+// accepts the command only if it matches. Empty = accept any request (no password
+// required). The default is empty; `--dcc-password <string>` sets it at start-up
+// (main() below). It crosses the wire in PLAINTEXT - a guard against accidents, not
+// a security boundary. In your product, set it from your own configuration.
+const DEFAULT_DCC_PASSWORD = ""; // "" = no password required
+let g_dccPassword = DEFAULT_DCC_PASSWORD;
 
 // The sensor objects (all instance 1) and their colour names.
 const ANALOG_INPUT_INSTANCE = 1; //       "Bronze"
@@ -636,7 +658,101 @@ function GetPropertyCharacterString(
 }
 
 // -----------------------------------------------------------------------------
-// 4. main(): load the stack, create the device and its objects, then run it
+// 4. DeviceCommunicationControl: a password-checked "stop talking" (DM-DCC-B,
+//    an extra - B-SS does not require it)
+//    https://bacnetstack.com/documentation/using-the-stack/device-communication-control/
+//
+// A management station sends DeviceCommunicationControl to tell a device to stop
+// or resume initiating messages - useful to quiet a noisy device during
+// commissioning. The CAS BACnet Stack runs the enable/disable state machine (and
+// the optional re-enable timer); this callback checks the optional password and
+// tells the application what was asked.
+//
+//   enableDisable: 0 = enable (resume), 1 = disable (stop initiating AND
+//                  responding), 2 = disable-initiation (keep responding).
+//   useTimeDuration/timeDuration: if set, the device auto-re-enables after
+//                  timeDuration minutes. The stack handles that timer.
+//
+// Return true to accept. On a false return, set errorCode (a 4-byte Buffer) to
+// the error you mean, on every path. DeviceCommunicationControl sends
+// optional-functionality-not-supported and service-request-denied as SERVICES
+// errors, and any other code as SECURITY / password-failure.
+//
+// NOTE (Protocol_Revision >= 20): the plain "disable" value (1) is DEPRECATED.
+// Even if this callback accepts it, the stack rejects the request with
+// service-request-denied - the standard now expects "disable-initiation" (2)
+// (the device keeps answering reads but stops initiating). So at revision 30
+// only enable (0) and disable-initiation (2) actually take effect.
+// -----------------------------------------------------------------------------
+
+// The password check. A device with no configured password (g_dccPassword === "")
+// accepts any request. The stack hands over a Buffer holding exactly the password
+// octets the request carried (empty when it carried none). Compare the length
+// first, then the bytes, as raw octets against the configured password's UTF-8
+// bytes - never as decoded strings: a BACnet CharacterString may legitimately
+// contain a NUL, and decoding would re-interpret its bytes. The byte loop does
+// not stop at the first wrong byte, but do not read it as a security measure:
+// the password crosses the wire in PLAINTEXT, so it is a guard against
+// accidents, not a security boundary.
+function PasswordAccepted(password: Buffer): boolean {
+    const required = Buffer.from(g_dccPassword, "utf8");
+    if (required.length === 0) {
+        return true; // no password required
+    }
+    if (password.length !== required.length) {
+        return false;
+    }
+    let diff = 0;
+    for (let i = 0; i < required.length; ++i) {
+        diff |= password[i] ^ required[i];
+    }
+    return diff === 0;
+}
+
+function DeviceCommunicationControl(
+    deviceInstance: number,
+    enableDisable: number,
+    password: Buffer,
+    useTimeDuration: boolean,
+    timeDuration: number,
+    errorCode: Buffer
+): boolean {
+    if (deviceInstance !== g_deviceInstance) {
+        // Not our device. Set errorCode on every false return (section 4 header).
+        errorCode.writeUInt32LE(ERROR_CODE_OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, 0);
+        return false;
+    }
+    // The password crosses the wire in plaintext: a guard against accidents, not security.
+    if (!PasswordAccepted(password)) {
+        // password-failure: the stack pairs it with Error Class SECURITY (cl. 16.1.1.3.1).
+        console.log("DeviceCommunicationControl: REJECTED (password failure)");
+        errorCode.writeUInt32LE(ERROR_CODE_PASSWORD_FAILURE, 0);
+        return false;
+    }
+
+    // NOTE: the stack applies the deprecation rule AFTER this callback. For the
+    // deprecated plain "disable" (1) it overrides our acceptance and answers
+    // service-request-denied - so the line we print for that case reflects the
+    // request received, not a state the device entered.
+    const action =
+        enableDisable === DCC_ENABLE
+            ? "enable (resume communication)"
+            : enableDisable === DCC_DISABLE
+              ? "disable (1) - DEPRECATED, the stack will reject this"
+              : enableDisable === DCC_DISABLE_INITIATION
+                ? "disable-initiation (keep responding)"
+                : "unknown";
+    if (useTimeDuration) {
+        console.log(`DeviceCommunicationControl: ${action} for ${timeDuration} minute(s)`);
+    } else {
+        console.log(`DeviceCommunicationControl: ${action} (indefinitely)`);
+    }
+    // Accept. Nothing to write to errorCode on the success path.
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// 5. main(): load the stack, create the device and its objects, then run it
 // -----------------------------------------------------------------------------
 function fail(message: string): never {
     console.log(`Error: ${message}`);
@@ -662,16 +778,20 @@ async function main(): Promise<void> {
 
     // --- Command line + version --------------------------------------------
     // --help / --version print and exit, so handle them before we bind a socket.
-    // `false`: a B-SS has no DeviceCommunicationControl, so --help does not list
-    // --dcc-password (this example does not accept it). `true`: it lists
-    // --deviceName, which this example reads.
-    if (HandleHelpAndVersionArgs(argv, APP_NAME, APP_VERSION, false, true)) {
+    // `true, true`: --help lists --dcc-password (section 4) and --deviceName, both
+    // of which this example reads.
+    if (HandleHelpAndVersionArgs(argv, APP_NAME, APP_VERSION, true, true)) {
         return;
     }
     const port = ParsePortArg(argv, 47808);
     g_deviceInstance = ParseDeviceIdArg(argv, g_deviceInstance);
     g_deviceName = ParseDeviceNameArg(argv, DEVICE_NAME);
+    g_dccPassword = ParseDccPasswordArg(argv, DEFAULT_DCC_PASSWORD);
     PrintVersion(APP_NAME, APP_VERSION);
+    if (g_dccPassword !== "") {
+        // Say THAT a password is set, never what it is.
+        console.log("FYI: DeviceCommunicationControl requires a password (--dcc-password).");
+    }
 
     // --- Bind the BACnet/IP socket -----------------------------------------
     // The application owns the socket; the stack only sees the callbacks.
@@ -703,6 +823,8 @@ async function main(): Promise<void> {
     BACnetStack_RegisterCallbackGetPropertyCharacterString(GetPropertyCharacterString);
     BACnetStack_RegisterCallbackGetPropertyBool(GetPropertyBool);
     BACnetStack_RegisterCallbackGetPropertyOctetString(GetPropertyOctetString);
+    // DeviceCommunicationControl (section 4) - the extra, DM-DCC-B.
+    BACnetStack_RegisterCallbackDeviceCommunicationControl(DeviceCommunicationControl);
 
     // --- Create the device --------------------------------------------------
     if (!BACnetStack_AddDevice(g_deviceInstance)) {
@@ -735,6 +857,13 @@ async function main(): Promise<void> {
         !BACnetStack_SetServiceEnabled(g_deviceInstance, SERVICE_I_HAVE, true)
     ) {
         fail("Failed to enable the discovery services (Who-Is/I-Am, Who-Has/I-Have).");
+    }
+
+    // DeviceCommunicationControl (DM-DCC-B) - the one extra, not required by B-SS.
+    // Without this the request is rejected as unrecognized-service, even with the
+    // callback registered above.
+    if (!BACnetStack_SetServiceEnabled(g_deviceInstance, SERVICE_DEVICE_COMMUNICATION_CONTROL, true)) {
+        fail("Failed to enable the DeviceCommunicationControl service.");
     }
 
     // --- Add the read-only sensor objects -----------------------------------
