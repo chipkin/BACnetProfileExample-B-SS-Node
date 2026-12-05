@@ -11,6 +11,42 @@ and this project adheres to
 ### Changed
 
 - Updated to CAS BACnet Stack 6.x `83e04a2d` (6.1.2, 2026-12-02).
+- **Links to the stack documentation on bacnetstack.com:** the profile and BIBB
+  pages, the Node.js package, building the examples and presets, the
+  new-device checklist, serving property values, the property callbacks, the
+  Network Port and the `BACnetStack_Tick()` lifecycle. The README's "What is
+  BACnet?" now points to the BACnet primer.
+- **The profile example table** links each profile to its bacnetstack.com page,
+  and names the stack issues blocked examples wait on without linking them.
+- **README:** the intro and `main.ts` describe how this edition reaches the
+  stack (its npm package, a native Node addon) on their own terms, not as a
+  difference from the C++ edition. The Versions line names one stack version.
+  The command that checked which addon was built is gone, and the options
+  table says this port has no `--xml`.
+- **Shorter comments in `main.ts`:** the property callback section explains the
+  `errorCode` argument and the stack's fallback in a few lines and links the
+  tutorial; the section headers say what each section does; the run loop is
+  explained without comparing it to the C++ one. History notes are gone.
+- **Plain words instead of undefined terms** ("Simulation", "BACnet Surface",
+  "Failure Mode", "Peer", "Profile Function"); the README defines the Wire Tests.
+- **TUTORIAL.md** lists what the Network Port and `Reliability` need you to
+  serve.
+- **TODO.md** no longer has a section about an internal test tool, and names a
+  stack issue without a link the reader cannot open. AGENTS.md no longer names
+  an old version and branch of the C++ edition.
+
+### Fixed
+
+- `GetPropertyUnsignedInteger` no longer has a branch for the Network Port's
+  `APDU_Length`: the stack answers it for a BACnet/IP port and never asks.
+- `ReturnCharacterString` cuts a too-long string to `maxElementCount - 1`
+  bytes: the stack refuses a string that fills its whole buffer.
+- `main.ts` and TUTORIAL.md said a missed `Object_Name` reads back as
+  `"undefined"` and a missed `Present_Value` as `value-not-initialized`; with
+  this stack they read back as `"Object <type>,<instance>"` and
+  `read-access-denied`.
+- README: the stack addon is built in the submodule's
+  `adapters/node/addon/build/Release/`, not `projects/npm/build/Release/`.
 
 ## [1.2.1] - 2026-11-02
 

@@ -8,8 +8,8 @@
 // (Smart Sensor) device profile with the CAS BACnet Stack.
 //
 // "A B-SS is a simple sensing device with very limited resources." (ANSI/ASHRAE
-// 135-2024, Annex L.4.5). Its Profile Function is the one Data Sharing line of
-// that clause: "Ability to provide values for any of its BACnet objects upon
+// 135-2024, Annex L.4.5). What it is for is the one Data Sharing line of that
+// clause: "Ability to provide values for any of its BACnet objects upon
 // request" - a client reads the sensor and gets what it is measuring NOW. Its
 // only mandatory service is:
 //
@@ -19,22 +19,22 @@
 // automatically by the stack) and announces itself with an unsolicited I-Am on
 // start-up.
 //
-// This is the Node.js edition of BACnetProfileExample-B-SS-CPP - same objects,
-// same names, same section layout, same function names - so you can diff the
-// two side by side, and a client cannot tell them apart on the wire. The
-// systematic differences are the language's: out-parameters arrive as Buffers
-// (value.writeFloatLE(...) instead of *value = ...), and the main loop is a
-// timer instead of a while().
+// This is the Node.js edition of BACnetProfileExample-B-SS-CPP: same objects,
+// same names, same section layout and function names. It calls the CAS BACnet
+// Stack through the stack's npm package, @chipkin/cas-bacnet-stack, a native
+// Node addon. Each callback's out-parameters arrive as Buffers you write into
+// (value.writeFloatLE(...)), and BACnetStack_Tick() runs from the event loop
+// (section 4, "Run the stack").
 //
-// SIMULATION. This example has no real sensor, so section 2 below is a sensor
-// Simulation that stands in for the physical world: the temperature ramps up and
-// down, the binary input toggles and the multi-state input steps through its
-// states, all on a timer. It is NOT part of the BACnet Surface - on a real device
-// you replace SensorSimulationTick() with your hardware sampling. The Simulation
-// also has one Failure Mode: a broken sensor wire, which this device reports the
-// BACnet way, as Reliability OPEN_LOOP and the FAULT bit of Status_Flags
-// (cl. 12.2.7, 12.2.9). A Wire Test breaks the "wire" through a test-only hook
-// (SENSOR_FAULT_FILE_VARIABLE below); nothing on the network can.
+// THE SENSOR SIMULATION. This example has no real sensor, so section 2 below
+// simulates one: the temperature ramps up and down, the binary input toggles and
+// the multi-state input steps through its states, all on a timer. It is not
+// BACnet code - on a real device you replace SensorSimulationTick() with your
+// hardware sampling. The simulated sensor can also break: a broken sensor wire,
+// which this device reports the BACnet way, as Reliability OPEN_LOOP and the
+// FAULT bit of Status_Flags (cl. 12.2.7, 12.2.9). The tests in tests/ break the
+// "wire" through a test-only hook (SENSOR_FAULT_FILE_VARIABLE below); nothing on
+// the network can.
 //
 // A B-SS does NOT require WriteProperty, COV, alarms/events, scheduling, or
 // trending - so this example deliberately does NOT enable any of those. That is
@@ -105,7 +105,6 @@ import {
     OBJECT_TYPE_MULTI_STATE_INPUT,
     OBJECT_TYPE_NETWORK_PORT,
     POLARITY_NORMAL,
-    PROPERTY_IDENTIFIER_APDU_LENGTH,
     PROPERTY_IDENTIFIER_APPLICATION_SOFTWARE_VERSION,
     PROPERTY_IDENTIFIER_BACNET_IP_MODE,
     PROPERTY_IDENTIFIER_BACNET_IP_UDP_PORT,
@@ -148,7 +147,7 @@ import {
 import { SimpleUDP } from "./common/SimpleUDP";
 
 // -----------------------------------------------------------------------------
-// 1. Example + device configuration
+// 1. Configuration: the device's identity, its objects and their values
 // -----------------------------------------------------------------------------
 const APP_NAME = "BACnet B-SS (Smart Sensor) Example - Node";
 const APP_VERSION = "1.2.1";
@@ -164,6 +163,8 @@ let g_deviceInstance = 389001;
 // site announcing itself as a Chipkin demo. None of it is cosmetic:
 // Object_Name must be unique across the BACnet internetwork, and Model_Name /
 // Vendor_Identifier are what a building operator uses to identify your device.
+// The full checklist for a new device:
+//   https://bacnetstack.com/documentation/getting-started/new-device-checklist/
 // -----------------------------------------------------------------------------
 
 // Your BACnet Vendor Identifier. 389 = Chipkin Automation Systems; change this
@@ -172,17 +173,14 @@ let g_deviceInstance = 389001;
 // Update VENDOR_NAME below to match.
 const VENDOR_IDENTIFIER = 389;
 
-// The Device object's Object_Name - the DEFAULT one.
-//
-// THIS IS THE ONE THAT WILL BITE YOU. Object_Name must be unique across the
-// whole BACnet internetwork (cl. 12.1.1.4), so it must be per-unit configurable,
-// exactly like the instance. This example takes it at start-up with
-// --deviceName <text> (common/ ParseDeviceNameArg, read into g_deviceName in
-// main()); DEVICE_NAME is only what a unit announces when nobody configured it.
-// Ship two units without --deviceName and BOTH announce the same Object_Name - a
-// spec violation, and a hard BTL failure. In your product, configure the name
-// per unit (a serial number, DIP switches, a config file, or this argument) and
-// change the default below to something that says "not configured yet".
+// The Device object's Object_Name - the DEFAULT one. Object_Name must be unique
+// across the whole BACnet internetwork (cl. 12.1.1.4), so, like the instance, it
+// must be configurable per unit. This example takes it at start-up with
+// --deviceName <text>; DEVICE_NAME is only what a unit announces when nobody
+// configured it, and two such units would share a name, which the standard
+// forbids. In your product, configure the name per unit (a serial number, DIP
+// switches, a config file, or this argument) and change the default below to
+// something that says "not configured yet".
 const DEVICE_NAME = "Chipkin Example B-SS";
 let g_deviceName = DEVICE_NAME; // --deviceName, or the default
 
@@ -192,14 +190,9 @@ const DEVICE_DESCRIPTION =
     "Chipkin CAS BACnet Stack example - B-SS (Smart Sensor) profile. " +
     "Demonstrates DS-RP-B: ReadProperty plus Who-Is/I-Am with read-only sensor objects.";
 
-// Device identity strings (read by clients, and used to populate I-Am).
-//   VENDOR_NAME - your company name; it must match VENDOR_IDENTIFIER above.
-//   MODEL_NAME  - your model designation.
-// Application_Software_Version (12) is just APP_VERSION - one source of truth,
-// so it can never drift from what --version/the startup banner prints.
-// Firmware_Revision (44) names the underlying CAS BACnet Stack, not this
-// example's own version - built at start-up from the stack's own
-// BACnetStack_GetAPI*Version() calls (see main()).
+// VENDOR_NAME must match VENDOR_IDENTIFIER; MODEL_NAME is what an operator reads
+// to identify your device. Application_Software_Version serves APP_VERSION, and
+// Firmware_Revision serves the stack's version (g_firmwareRevision, set in main()).
 const VENDOR_NAME = "Chipkin Automation Systems";
 const MODEL_NAME = "CAS BACnet Stack Example - B-SS";
 let g_firmwareRevision = "";
@@ -213,7 +206,6 @@ const MULTI_STATE_INPUT_NUMBER_OF_STATES = 3;
 // The Network Port object - every BACnet device must have one. It represents
 // the BACnet/IP port this device communicates on.
 const NETWORK_PORT_INSTANCE = 1; //       "Vermilion"
-const MAX_APDU_LENGTH = 1476; //          BACnet/IP APDU length
 
 // BACnet/IP addressing the Network Port reports. The IP address and subnet mask
 // are filled in at start-up from the host's primary interface; the gateway is
@@ -225,7 +217,7 @@ const g_ipDefaultGateway: number[] = [0, 0, 0, 0];
 let g_bacnetIpUdpPort = 47808;
 
 // The sensor objects' live values. The callbacks in section 3 only ever hand
-// these back; section 2 (the Simulation) is the only thing that changes them. On
+// these back; section 2 (the simulation) is the only thing that changes them. On
 // a real device your hardware sampling updates them instead.
 let g_analogInput1Value = 21.5; //        degrees Celsius
 let g_binaryInput1Value = 0; //           0 = inactive, 1 = active
@@ -242,7 +234,7 @@ const RELIABILITY_OPEN_LOOP = 4;
 let g_analogInput1Reliability = RELIABILITY_NO_FAULT_DETECTED;
 
 // -----------------------------------------------------------------------------
-// 2. The sensor Simulation (NOT part of the BACnet Surface)
+// 2. The sensor simulation: changes the readings once a second (not BACnet code)
 //
 // Stands in for the physical world. Once a second:
 //   - Analog Input 1 moves 0.5 C, ramping up to 26.0 and back down to 18.0
@@ -252,10 +244,10 @@ let g_analogInput1Reliability = RELIABILITY_NO_FAULT_DETECTED;
 //
 // The broken wire is a TEST-ONLY hook, not a feature: when the environment
 // variable named by SENSOR_FAULT_FILE_VARIABLE names a file, the wire counts as
-// broken for as long as that file exists. A Wire Test creates and deletes the
-// file to break and repair the sensor. While the wire is broken the reading
-// freezes at its last good value (a dead wire measures nothing new) and
-// Reliability reads OPEN_LOOP; once the file is gone the reading resumes and
+// broken for as long as that file exists. tests/failure_modes_test.py creates
+// and deletes the file to break and repair the sensor. While the wire is broken
+// the reading freezes at its last good value (a dead wire measures nothing new)
+// and Reliability reads OPEN_LOOP; once the file is gone the reading resumes and
 // Reliability returns to NO_FAULT_DETECTED. On a real device, set Reliability
 // from your hardware's own diagnostics (an ADC reading on the rails, a sensor
 // that stopped answering, ...).
@@ -272,7 +264,7 @@ function SensorWireBroken(): boolean {
     return g_sensorFaultFile !== "" && fs.existsSync(g_sensorFaultFile);
 }
 
-const g_simulationStarted = performance.now(); // a monotonic clock, like the C++ steady_clock
+const g_simulationStarted = performance.now(); // a monotonic clock: not changed by setting the system time
 let g_simulationLastSecond = 0;
 let g_analogInputDirection = 1.0;
 
@@ -308,64 +300,26 @@ function SensorSimulationTick(): void {
 }
 
 // -----------------------------------------------------------------------------
-// 3. Property "get" callbacks
+// 3. Property Get callbacks: answer a client's ReadProperty
+//    https://bacnetstack.com/documentation/using-the-stack/serving-property-values/
 //
-// The stack calls these when a client reads a property. For each data type the
-// stack uses a separate callback. We return true (and fill the value Buffer)
-// when we recognise the (object, property) pair, and false otherwise.
+// The stack calls these when a client reads a property, one callback per data
+// type. Return true (and fill the value Buffer) for an (object, property) pair
+// you serve, and false for anything else.
 //
-// THE errorCode OUT-PARAMETER. Every Get callback ends with an errorCode Buffer
-// (4 bytes, uint32 little-endian). The stack PRESETS it to success before the
-// call, and reads it only if you return false. That gives a declining callback
-// two distinct meanings:
+// A false return is not always an error on the wire. The stack answers an error
+// only for the few properties it will not invent (Present_Value,
+// Number_Of_States, Relinquish_Default, Local_Date, Local_Time). For any other
+// property it substitutes a default: Object_Name "Object <type>,<instance>",
+// Units no-units, otherwise a zero value. Required Device properties such as
+// Max_APDU_Length_Accepted are answered that way, so do not end a callback with
+// an error. The last argument, errorCode (a 4-byte Buffer), is read only when
+// you return false: set it only where this device knows the read is wrong
+// (here, only State_Text with an index past the end).
 //
-//   1. return false and LEAVE errorCode ALONE  -> "I have no opinion on this
-//      property." The stack falls back to its own handling (see below).
-//   2. return false and SET errorCode          -> "This read fails, with THIS
-//      BACnet error." The client gets exactly that Error-PDU.
-//
-// Option 2 is new (CAS BACnet Stack issue #974). Do not reach for it
-// reflexively - option 1 is still the right answer most of the time, for the
-// reason in the next paragraph.
-//
-// WHAT false-WITHOUT-AN-ERROR-CODE ACTUALLY DOES - the most important paragraph
-// in this file, and the opposite of what most people assume. It does NOT
-// reliably produce a BACnet error. The stack errors only for the handful of
-// properties it refuses to invent: Present_Value, Number_Of_States,
-// Relinquish_Default, Local_Date, Local_Time, and a Network Port's APDU_Length
-// (declining one of those reads back as Error: read-access-denied).
-// For EVERYTHING ELSE, a false return means the stack SILENTLY SUBSTITUTES a
-// default:
-//     Object_Name -> the literal string "undefined"
-//     Units       -> no-units (95)
-//     otherwise   -> a datatype zero-value
-//
-// AND THAT FALLBACK IS LOAD-BEARING, WHICH IS WHY WE DO NOT "FIX" IT HERE.
-// It is tempting to end every callback with errorCode = unknown-property so
-// nothing is ever silently invented. That breaks the device. The stack relies on
-// the decline-and-fabricate path to answer required properties the application
-// is not expected to serve - the Device's Max_APDU_Length_Accepted, APDU_Timeout
-// and Number_Of_APDU_Retries among them. So: set errorCode ONLY where THIS
-// device knows the read is wrong. There is exactly one such case below
-// (State_Text with an out-of-range array index); the catch-all `return false`
-// at the end of each callback deliberately leaves errorCode alone.
-//
-// ADDING AN OBJECT? READ THIS FIRST.
-// These callbacks are not uniformly strict:
-//   - GetPropertyReal / GetPropertyEnumerated / GetPropertyUnsignedInteger match
-//     on object type AND INSTANCE. A new instance falls through every one of
-//     those checks.
-//   - GetPropertyBool matches on TYPE ONLY, so a new instance gets Out_Of_Service
-//     for free.
-// So a half-added object does NOT fail loudly. Its Present_Value errors - but
-// its Object_Name reads back as "undefined" and its Units as no-units, with no
-// error at all. Add two objects that way and BOTH report Object_Name "undefined":
-// duplicate object names within one device, a spec violation and a hard BTL
-// failure, which every scan tool will show you as a healthy object.
-//
-// So: when you add an instance, walk EVERY callback below, then read back every
-// required property of the new object and DIFF IT against the existing one. The
-// TUTORIAL's "Add a second analog input" recipe lists the edits.
+// Adding an object? Most callbacks match on type AND instance, so a new instance
+// falls through them silently. TUTORIAL.md "Add a second analog input" lists
+// every edit, and why the result must be read back and compared.
 // -----------------------------------------------------------------------------
 
 // REAL (floating point) - the Analog Input's Present_Value.
@@ -377,7 +331,7 @@ function GetPropertyReal(
     value: Buffer,
     _useArrayIndex: boolean,
     _propertyArrayIndex: number,
-    _errorCode: Buffer // see "THE errorCode OUT-PARAMETER" above: we decline without naming an error
+    _errorCode: Buffer // declines without naming an error (see the section 3 header)
 ): boolean {
     if (
         deviceInstance === g_deviceInstance &&
@@ -448,8 +402,10 @@ function GetPropertyEnumerated(
     return false;
 }
 
-// UNSIGNED INTEGER - the Multi-State Input's Present_Value, and the Device's
-// Vendor_Identifier (the stack also uses Vendor_Identifier to build I-Am).
+// UNSIGNED INTEGER - the Multi-State Input's Present_Value, the Device's
+// Vendor_Identifier (the stack also uses Vendor_Identifier to build I-Am), and the
+// Network Port's Reference_Port and BACnet_IP_UDP_Port. (The stack answers a
+// BACnet/IP port's APDU_Length itself, so it is not served here.)
 function GetPropertyUnsignedInteger(
     deviceInstance: number,
     objectType: number,
@@ -488,10 +444,6 @@ function GetPropertyUnsignedInteger(
         return true;
     }
     if (objectType === OBJECT_TYPE_NETWORK_PORT && objectInstance === NETWORK_PORT_INSTANCE) {
-        if (propertyIdentifier === PROPERTY_IDENTIFIER_APDU_LENGTH) {
-            value.writeUInt32LE(MAX_APDU_LENGTH, 0);
-            return true;
-        }
         if (propertyIdentifier === PROPERTY_IDENTIFIER_REFERENCE_PORT) {
             value.writeUInt32LE(NETWORK_PORT_REFERENCE_PORT_NONE, 0);
             return true;
@@ -586,13 +538,15 @@ function ReturnCharacterString(
     encodingType: Buffer
 ): boolean {
     const bytes = Buffer.from(text, "utf8");
+    // The stack holds at most maxElementCount - 1 octets: a string that fills the
+    // whole buffer is refused, so cut it one octet shorter.
     // Truncate SILENTLY to fit the stack's buffer. maxElementCount is
     // MAX_CHARACTER_STRING_SIZE (256 in this build), and our longest strings
     // fit: DEVICE_DESCRIPTION with room to spare, and a --deviceName, which
     // ParseDeviceNameArg caps at 255 bytes - so this never trips here.
     // If you lengthen any served string, check it against that limit, or make
     // this truncation loud.
-    const length = Math.min(bytes.length, maxElementCount);
+    const length = Math.min(bytes.length, Math.max(maxElementCount - 1, 0));
     bytes.copy(value, 0, 0, length);
     valueElementCount.writeUInt32LE(length, 0);
     encodingType.writeUInt8(CHARACTER_STRING_ENCODING_UTF8, 0);
@@ -633,14 +587,10 @@ function GetPropertyCharacterString(
         if (propertyArrayIndex >= 1 && propertyArrayIndex <= MULTI_STATE_INPUT_NUMBER_OF_STATES) {
             return serve(stateText[propertyArrayIndex - 1]);
         }
-        // The one place in this file where naming an error is clearly right: the
-        // client asked for State_Text[n] and this object has no element n. That
-        // is not "no opinion" - it is a wrong read, and the spec has a code for
-        // it. (At this Stack Pin the stack also checks n against the length
-        // GetPropertyUnsignedInteger serves for index 0 and answers
-        // invalid-array-index before it gets here; this line is what still
-        // answers correctly if that length and this table ever disagree -
-        // without it the client would silently receive an empty string.)
+        // The one place in this file where naming an error is right: the client
+        // asked for State_Text[n] and this object has no element n. (The stack
+        // checks n against the length served for index 0 first; this line still
+        // answers correctly if that length and this table ever disagree.)
         errorCode.writeUInt32LE(ERROR_CODE_INVALID_ARRAY_INDEX, 0);
         return false;
     }
@@ -686,7 +636,7 @@ function GetPropertyCharacterString(
 }
 
 // -----------------------------------------------------------------------------
-// 4. main()
+// 4. main(): load the stack, create the device and its objects, then run it
 // -----------------------------------------------------------------------------
 function fail(message: string): never {
     console.log(`Error: ${message}`);
@@ -704,8 +654,8 @@ async function main(): Promise<void> {
         process.exit(1);
     }
 
-    // g_firmwareRevision (Device object property 44): the STACK's version, not
-    // this example's own (that is Application_Software_Version / APP_VERSION).
+    // Firmware_Revision is the stack's version (Application_Software_Version is
+    // APP_VERSION). Set it after LoadBACnetFunctions(), which loads these getters.
     g_firmwareRevision =
         `${BACnetStack_GetAPIMajorVersion()}.${BACnetStack_GetAPIMinorVersion()}.` +
         `${BACnetStack_GetAPIPatchVersion()}.${BACnetStack_GetAPIBuildVersion()}`;
@@ -745,7 +695,8 @@ async function main(): Promise<void> {
     // The transport + time callbacks are shared boilerplate, keyed to the
     // Network Port instance this socket belongs to (added below).
     RegisterCommonCallbacks(udp, NETWORK_PORT_INSTANCE);
-    // The property callbacks are specific to this example.
+    // The property callbacks are specific to this example (section 3).
+    // https://bacnetstack.com/documentation/api-reference/property-callbacks/
     BACnetStack_RegisterCallbackGetPropertyReal(GetPropertyReal);
     BACnetStack_RegisterCallbackGetPropertyEnumerated(GetPropertyEnumerated);
     BACnetStack_RegisterCallbackGetPropertyUnsignedInteger(GetPropertyUnsignedInteger);
@@ -770,12 +721,13 @@ async function main(): Promise<void> {
 
     // Discovery: Who-Is/I-Am (DM-DDB-B) and Who-Has/I-Have (DM-DOB-B).
     //
-    // These need enabling even though the device already ANSWERS them. The
-    // stack's service defaults are whoIs + whoHas + readProperty only - iAm and
-    // iHave are left FALSE. Who-Is is answered and the start-up I-Am is sent
-    // regardless, but Protocol_Services_Supported is emitted verbatim from that
-    // bitstring, so without these calls the device DOES I-Am and I-Have while
-    // telling every client it supports neither.
+    // These need enabling even though the device already ANSWERS them. By
+    // default the stack enables only Who-Is, Who-Has and ReadProperty. Who-Is is
+    // answered and the start-up I-Am is sent regardless, but
+    // Protocol_Services_Supported lists only the enabled services, so without
+    // these calls the device sends I-Am and I-Have while telling every client it
+    // supports neither. The README claims DM-DDB-B and DM-DOB-B; this
+    // is what makes the claim true on the wire.
     if (
         !BACnetStack_SetServiceEnabled(g_deviceInstance, SERVICE_WHO_IS, true) ||
         !BACnetStack_SetServiceEnabled(g_deviceInstance, SERVICE_I_AM, true) ||
@@ -799,6 +751,7 @@ async function main(): Promise<void> {
     }
 
     // --- Add the Network Port object ----------------------------------------
+    // https://bacnetstack.com/documentation/data-links/bacnet-ip/network-port/
     // Every BACnet device (Protocol_Revision 17+) must have at least one Network
     // Port object describing the port it talks on. This one is the BACnet/IP
     // application port; it is the lowest layer, so its reference port is "none".
@@ -844,7 +797,7 @@ async function main(): Promise<void> {
         fail("Failed to enable Reliability on Analog Input 1 (Bronze).");
     }
 
-    // The Simulation's test-only broken-wire hook (section 2).
+    // The simulation's test-only broken-wire hook (section 2).
     g_sensorFaultFile = process.env[SENSOR_FAULT_FILE_VARIABLE] ?? "";
 
     // Who-Is is answered automatically. The spec also requires a device to
@@ -855,11 +808,13 @@ async function main(): Promise<void> {
     console.log(`FYI: Device ${g_deviceInstance} ("${g_deviceName}") ready. Vendor ID ${VENDOR_IDENTIFIER}. Press 'h' for help.`);
 
     // --- Run the stack ------------------------------------------------------
-    // The C++ edition calls BACnetStack_Tick() in a while() loop every 1 ms. In
-    // Node the event loop must stay free, so the same loop body runs from a
-    // 10 ms timer AND as soon as a datagram arrives (SimpleUDP.onDatagramQueued),
-    // so a request is answered without waiting for the timer. Tick() returns true
-    // while it did work, so it is drained; the Simulation steps beside it.
+    // BACnetStack_Tick() processes incoming messages and timers. Node's event
+    // loop must stay free to receive datagrams, so instead of a blocking loop
+    // runLoop() runs from a 10 ms timer, and also as soon as a datagram arrives
+    // (SimpleUDP.onDatagramQueued), so a request is answered without waiting for
+    // the timer. Tick() returns true while it did work, so it is called until it
+    // returns false; the sensor simulation steps beside it.
+    // https://bacnetstack.com/documentation/using-the-stack/lifecycle/
     let loopScheduled = false;
     const runLoop = (): void => {
         loopScheduled = false;

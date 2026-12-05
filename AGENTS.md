@@ -9,12 +9,11 @@ Guidance for AI coding agents working in this repository. See
 A **tutorial** Node.js/TypeScript example that implements the BACnet
 **B-SS** (Smart Sensor) profile using the CAS BACnet Stack's npm package: a
 complete minimal, **read-only** BACnet/IP device (DS-RP-B, DM-DDB-B,
-DM-DOB-B) whose readings follow a sensor **Simulation** and which reports a
+DM-DOB-B) whose readings follow a sensor **simulation** and which reports a
 broken sensor as a fault. Part of the BACnet profile example series - it is a
-faithful translation of BACnetProfileExample-B-SS-CPP (v1.3.0,
-branch `profile-functional`): same objects, names, Simulation, test-only hooks,
-section layout and `BACnetStack_*` function names, and the same Wire Tests
-pass against both. The top priority
+faithful translation of BACnetProfileExample-B-SS-CPP: same objects, names,
+sensor simulation, test-only hooks, section layout and `BACnetStack_*`
+function names, and the same Wire Tests pass against both. The top priority
 is that the code reads like a tutorial a customer can learn from and
 copy-paste. Favour clarity over cleverness.
 
@@ -23,7 +22,7 @@ copy-paste. Favour clarity over cleverness.
 This repository is self-contained:
 
 - `main.ts` - the whole application, four numbered sections like the C++
-  `main.cpp` (§1 configuration, §2 the sensor Simulation, §3 get callbacks,
+  `main.cpp` (§1 configuration, §2 the sensor simulation, §3 get callbacks,
   §4 main). A B-SS registers no `Set*` callback and no
   `DeviceCommunicationControl` handler.
 - `tests/` - the Wire Tests, copied from B-SS-CPP; `tests/launch.py` is the
@@ -94,9 +93,9 @@ simulated Analog Input 1 reading. With stdin a pipe, writing `q` quits.
   389.
 - Implement **only** the services and objects the B-SS profile requires -
   but expose **every required property** of each object.
-- The sensor readings come from the **Simulation** in `main.ts` section 2
-  (`SensorSimulationTick()`); it is outside the BACnet Surface and labelled so
-  in the README. Its broken-wire hook is test-only
+- The sensor readings come from the **simulation** in `main.ts` section 2
+  (`SensorSimulationTick()`); it is not BACnet code, and the README says so.
+  Its broken-wire hook is test-only
   (`CAS_EXAMPLE_TEST_SENSOR_FAULT_FILE`, an environment variable) - never a
   command-line option or a menu key.
 - **Behaviour follows B-SS-CPP.** A change to the device's behaviour starts in
@@ -112,7 +111,7 @@ simulated Analog Input 1 reading. With stdin a pipe, writing `q` quits.
 - The stack PULLS: callbacks serve values; out-params are `Buffer`s
   (`value.writeFloatLE(v, 0)`; CharacterString writes byte count + UTF-8 tag).
   Every `GetProperty*` callback ends with a trailing `errorCode: Buffer`
-  out-param (stack issue #974) - leave it alone on a catch-all `return false`;
+  out-param - leave it alone on a catch-all `return false`;
   set it only where this device knows the read is wrong (see the
   `State_Text` branch in `GetPropertyCharacterString`).
 - The 6-byte IPv4 connection string (4 octets + BIG-endian port) is packed in
@@ -131,7 +130,7 @@ simulated Analog Input 1 reading. With stdin a pipe, writing `q` quits.
 ## How to verify a change
 
 The Wire Tests in `tests/` automate this (README "Wire Tests"): discovery, the
-readings following the Simulation, and the Failure Modes -
+readings following the simulation, and the failure modes -
 `npm run build && python tests/run_wire_tests.py --port <free port>`. Run them
 after any change; they end with `ALL WIRE TESTS PASSED`. A new check must fail
 with its feature removed (tests/README.md has the mutation table). Beyond them:
