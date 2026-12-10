@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPOSITORY))
 import wiretest  # noqa: E402  (the vendored harness at the repository root)
 import launch  # noqa: E402  (--exe is a command line - see launch.py)
 
-SCRIPTS = ["discovery_test.py", "configuration_test.py", "sensing_test.py", "failure_modes_test.py"]
+SCRIPTS = ["discovery_test.py", "configuration_test.py", "sensing_test.py", "failure_modes_test.py", "dcc_test.py"]
 
 
 def main():
