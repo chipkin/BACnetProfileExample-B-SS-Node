@@ -25,8 +25,8 @@ Stack addon locally (see [Build](#build) below).
 - **[docs/PICS.md](docs/PICS.md)** - the Protocol Implementation Conformance
   Statement: every object, every property, and who answers it.
 
-> **Versions:** this document describes **example v1.2.1**, built and verified
-> against **CAS BACnet Stack 6.0.23** (`6.x` @ `1e7dffe2b`, built as the
+> **Versions:** this document describes **example v1.3.0**, built and verified
+> against **CAS BACnet Stack 6.3.0** (`6.x` @ `343774c8d`, built as the
 > production Node addon), at **Protocol_Revision 30**, with the vendored Node
 > `common/` helper at
 > **v3.1.0**, on **Node.js 24.21**. Running the example prints the example,
@@ -269,8 +269,8 @@ npm start -- --help
 `main.ts`. Expected output:
 
 ```
-BACnet B-SS (Smart Sensor) Example - Node v1.2.1
-CAS BACnet Stack version: 6.0.23.0
+BACnet B-SS (Smart Sensor) Example - Node v1.3.0
+CAS BACnet Stack version: 6.3.0.0
 Common helper (common/) version: 3.1.0
 FYI: Listening for BACnet/IP on UDP port 47808 (Network Port 1).
 TX 21 bytes to <your-subnet-broadcast>:47808 (broadcast) (Network Port 1) - Unconfirmed: I-Am
